@@ -311,11 +311,11 @@ function TestTab({ token, myNumber }: { token: string; myNumber: string }) {
         <View style={styles.row}>
           <TextInput
             style={[styles.input, styles.flex]}
-            placeholder="15자 이내…"
+            placeholder="12자 이내…"
             accessibilityLabel="보낼 메시지"
             value={text}
             onChangeText={setText}
-            maxLength={15}
+            maxLength={12}
           />
           <Pressable style={[styles.smallButton, busy && styles.disabled]} onPress={send} disabled={busy} accessibilityRole="button">
             <Text style={styles.buttonText}>보내기</Text>

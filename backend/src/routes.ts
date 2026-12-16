@@ -5,7 +5,7 @@ import { pickForUser, savePick } from "./picks";
 import type { ChatMessage, Env, PublicUser } from "./types";
 
 const NUMBER_PATTERN = /^[a-z0-9]{3,12}$/;
-const MAX_TEXT_CHARS = 15; // 짧은 메시지 제한 (글자 수, 이모지 포함 코드포인트 기준)
+const MAX_TEXT_CHARS = 12; // 짧은 메시지 제한 (글자 수, 이모지 포함 코드포인트 기준)
 const MAX_SONG_FIELD = 80;
 
 interface UserRow {
@@ -151,6 +151,15 @@ export async function changeNumber(env: Env, request: Request): Promise<Response
   return json({ user: publicUser({ ...user, beep_number: number, number_changes: (user.number_changes ?? 0) + 1 }) });
 }
 
+// GET /api/me/artists  — 내가 등록한 좋아하는 가수
+export async function getArtists(env: Env, request: Request): Promise<Response> {
+  const user = await currentUser(env, request);
+  const rows = await env.DB.prepare("SELECT artist FROM user_artists WHERE user_id = ? ORDER BY rowid")
+    .bind(user.id)
+    .all<{ artist: string }>();
+  return json({ artists: rows.results.map((r) => r.artist) });
+}
+
 // PUT /api/me/artists  { artists: string[] }  — 좋아하는 가수 (최대 5명, 추천 시드)
 export async function setArtists(env: Env, request: Request): Promise<Response> {
   const user = await currentUser(env, request);
@@ -194,7 +203,7 @@ export async function listFriends(env: Env, request: Request): Promise<Response>
   return json({ friends: rows.results });
 }
 
-// POST /api/friends  { number }  — 번호로 친구 추가 (서로 친구가 됨)
+// POST /api/friends  { number }  — 친구 요청. 상대가 먼저 나에게 요청했었다면 바로 친구가 된다
 export async function addFriend(env: Env, request: Request): Promise<Response> {
   const user = await currentUser(env, request);
   const { number: raw } = await readJson<{ number?: string }>(request);
@@ -204,11 +213,81 @@ export async function addFriend(env: Env, request: Request): Promise<Response> {
   if (!friend) throw new HttpError(404, "해당 번호의 사용자가 없습니다");
   if (friend.id === user.id) throw new HttpError(400, "자기 자신은 추가할 수 없습니다");
 
+  if (await areFriends(env, user.id, friend.id)) {
+    return json({ status: "friends", friend: publicUser(friend) });
+  }
+
+  const theyAsked = await env.DB.prepare("SELECT 1 FROM friend_requests WHERE from_id = ? AND to_id = ?")
+    .bind(friend.id, user.id)
+    .first();
+  if (theyAsked) {
+    await makeFriends(env, user.id, friend.id);
+    return json({ status: "friends", friend: publicUser(friend) });
+  }
+
+  await env.DB.prepare("INSERT OR IGNORE INTO friend_requests (from_id, to_id) VALUES (?, ?)")
+    .bind(user.id, friend.id)
+    .run();
+  return json({ status: "requested", friend: publicUser(friend) });
+}
+
+// 양방향 친구 저장 + 요청 기록 정리
+async function makeFriends(env: Env, a: string, b: string): Promise<void> {
   await env.DB.batch([
-    env.DB.prepare("INSERT OR IGNORE INTO friendships (user_id, friend_id) VALUES (?, ?)").bind(user.id, friend.id),
-    env.DB.prepare("INSERT OR IGNORE INTO friendships (user_id, friend_id) VALUES (?, ?)").bind(friend.id, user.id),
+    env.DB.prepare("INSERT OR IGNORE INTO friendships (user_id, friend_id) VALUES (?, ?)").bind(a, b),
+    env.DB.prepare("INSERT OR IGNORE INTO friendships (user_id, friend_id) VALUES (?, ?)").bind(b, a),
+    env.DB.prepare("DELETE FROM friend_requests WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)").bind(a, b, b, a),
   ]);
-  return json({ friend: publicUser(friend) });
+}
+
+// GET /api/friend-requests  — 나에게 온 친구 요청(requests)과 내가 보낸 요청(sent), 각각 최신순
+export async function listFriendRequests(env: Env, request: Request): Promise<Response> {
+  const user = await currentUser(env, request);
+  const rows = await env.DB.prepare(
+    `SELECT u.beep_number AS number, u.name AS name, r.created_at AS created_at
+     FROM friend_requests r JOIN users u ON u.id = r.from_id
+     WHERE r.to_id = ? ORDER BY r.created_at DESC, u.beep_number`,
+  )
+    .bind(user.id)
+    .all<{ number: string; name: string | null; created_at: string }>();
+  const sent = await env.DB.prepare(
+    `SELECT u.beep_number AS number, u.name AS name, r.created_at AS created_at
+     FROM friend_requests r JOIN users u ON u.id = r.to_id
+     WHERE r.from_id = ? ORDER BY r.created_at DESC, u.beep_number`,
+  )
+    .bind(user.id)
+    .all<{ number: string; name: string | null; created_at: string }>();
+  return json({ requests: rows.results, sent: sent.results });
+}
+
+// POST /api/friend-requests/cancel  { number }  — 내가 보낸 친구 요청 취소
+export async function cancelFriendRequest(env: Env, request: Request): Promise<Response> {
+  const user = await currentUser(env, request);
+  const { number: raw } = await readJson<{ number?: string }>(request);
+  const to = await userByNumber(env, normalizeNumber(raw));
+  if (!to) throw new HttpError(404, "해당 요청을 찾을 수 없습니다");
+  await env.DB.prepare("DELETE FROM friend_requests WHERE from_id = ? AND to_id = ?").bind(user.id, to.id).run();
+  return json({ ok: true });
+}
+
+// POST /api/friend-requests/respond  { number, accept }  — 친구 요청 수락 또는 거절
+export async function respondFriendRequest(env: Env, request: Request): Promise<Response> {
+  const user = await currentUser(env, request);
+  const { number: raw, accept } = await readJson<{ number?: string; accept?: boolean }>(request);
+  const from = await userByNumber(env, normalizeNumber(raw));
+  if (!from) throw new HttpError(404, "해당 요청을 찾을 수 없습니다");
+
+  const pending = await env.DB.prepare("SELECT 1 FROM friend_requests WHERE from_id = ? AND to_id = ?")
+    .bind(from.id, user.id)
+    .first();
+  if (!pending) throw new HttpError(404, "해당 요청을 찾을 수 없습니다");
+
+  if (accept === true) {
+    await makeFriends(env, user.id, from.id);
+  } else {
+    await env.DB.prepare("DELETE FROM friend_requests WHERE from_id = ? AND to_id = ?").bind(from.id, user.id).run();
+  }
+  return json({ ok: true, accepted: accept === true });
 }
 
 // ---------- 메시지 ----------
@@ -299,6 +378,73 @@ export async function getMood(env: Env, request: Request): Promise<Response> {
   return json({ mood: row?.mood ?? null });
 }
 
+// GET /api/friends/weather  — 친구들의 오늘 날씨 (안 고른 친구는 null)
+export async function friendsWeather(env: Env, request: Request): Promise<Response> {
+  const user = await currentUser(env, request);
+  const rows = await env.DB.prepare(
+    `SELECT u.beep_number AS number, u.name AS name, m.mood AS weather
+     FROM friendships f
+     JOIN users u ON u.id = f.friend_id
+     LEFT JOIN daily_moods m ON m.user_id = u.id AND m.mood_date = ?
+     WHERE f.user_id = ?
+     ORDER BY u.beep_number`,
+  )
+    .bind(kstDate(), user.id)
+    .all<{ number: string; name: string | null; weather: string | null }>();
+  return json({ friends: rows.results });
+}
+
+// GET /api/friends/forecast  — 친구별 최근 7일 연락 횟수(일기예보용) + 오늘 고른 날씨
+export async function friendsForecast(env: Env, request: Request): Promise<Response> {
+  const user = await currentUser(env, request);
+  const rows = await env.DB.prepare(
+    `SELECT u.beep_number AS number, u.name AS name,
+       (SELECT COUNT(*) FROM messages m
+         WHERE ((m.sender_id = ? AND m.recipient_id = u.id) OR (m.sender_id = u.id AND m.recipient_id = ?))
+           AND m.created_at >= datetime('now', '-7 day')) AS count7,
+       dm.mood AS weather
+     FROM friendships f
+     JOIN users u ON u.id = f.friend_id
+     LEFT JOIN daily_moods dm ON dm.user_id = u.id AND dm.mood_date = ?
+     WHERE f.user_id = ?
+     ORDER BY count7 DESC, u.beep_number`,
+  )
+    .bind(user.id, user.id, kstDate(), user.id)
+    .all<{ number: string; name: string | null; count7: number; weather: string | null }>();
+  return json({ friends: rows.results });
+}
+
+// GET /api/friends/week?with=<번호>  — 그 친구와의 최근 7일 날씨(오늘 포함, 오래된 날부터)
+export async function friendWeek(env: Env, request: Request): Promise<Response> {
+  const user = await currentUser(env, request);
+  const number = normalizeNumber(new URL(request.url).searchParams.get("with"));
+  // 내 번호면 나 자신의 주간 날씨, 아니면 친구인지 확인한 뒤 그 친구의 날씨
+  const friend =
+    number === user.beep_number
+      ? { id: user.id, number }
+      : await env.DB.prepare(
+          `SELECT u.id AS id, u.beep_number AS number FROM friendships f
+           JOIN users u ON u.id = f.friend_id
+           WHERE f.user_id = ? AND u.beep_number = ?`,
+        )
+          .bind(user.id, number)
+          .first<{ id: string; number: string }>();
+  if (!friend) throw new HttpError(404, "친구를 찾을 수 없습니다");
+
+  const today = kstDate();
+  const dates: string[] = [];
+  for (let i = 6; i >= 0; i--) {
+    dates.push(kstDate(new Date(Date.parse(today + "T00:00:00Z") - i * 86400000)));
+  }
+  const rows = await env.DB.prepare(
+    `SELECT mood_date, mood FROM daily_moods WHERE user_id = ? AND mood_date >= ? AND mood_date <= ?`,
+  )
+    .bind(friend.id, dates[0], today)
+    .all<{ mood_date: string; mood: string }>();
+  const byDate = new Map(rows.results.map((r) => [r.mood_date, r.mood]));
+  return json({ number: friend.number, days: dates.map((d) => ({ date: d, mood: byDate.get(d) ?? null })) });
+}
+
 // PUT /api/me/mood  { mood }  — 오늘의 기분 고르기 (하루 한 번, 다시 고르면 바뀜)
 export async function setMood(env: Env, request: Request): Promise<Response> {
   const user = await currentUser(env, request);
@@ -366,7 +512,7 @@ export async function storeAndDeliver(
   return message;
 }
 
-// POST /api/messages  { to, body }  — 짧은 글 (1~15자)
+// POST /api/messages  { to, body }  — 짧은 글 (1~12자)
 export async function sendMessage(env: Env, request: Request): Promise<Response> {
   const sender = await currentUser(env, request);
   const { to, body } = await readJson<{ to?: string; body?: string }>(request);
@@ -378,7 +524,9 @@ export async function sendMessage(env: Env, request: Request): Promise<Response>
   }
 
   const recipient = await userByNumber(env, normalizeNumber(to));
-  if (!recipient || !(await areFriends(env, sender.id, recipient.id))) {
+  // 내 번호로 보내면 나에게 남기는 말(내 날씨 참견하기). 그 밖에는 친구에게만 보낼 수 있다
+  const toSelf = !!recipient && recipient.id === sender.id;
+  if (!recipient || (!toSelf && !(await areFriends(env, sender.id, recipient.id)))) {
     throw new HttpError(403, "친구에게만 보낼 수 있습니다");
   }
 

@@ -172,7 +172,7 @@ export async function simulateMessage(env: Env, request: Request): Promise<Respo
 
   const text = typeof body === "string" ? body.trim() : "";
   const length = Array.from(text).length;
-  if (length < 1 || length > 15) throw new HttpError(400, "메시지는 1~15자여야 합니다");
+  if (length < 1 || length > 12) throw new HttpError(400, "메시지는 1~12자여야 합니다");
   const message = await storeAndDeliver(env, sender, recipient, "text", text);
   return json({ message });
 }

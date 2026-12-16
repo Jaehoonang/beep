@@ -18,7 +18,7 @@ import { SongBubble } from "../../components/SongBubble";
 import { connectInbox } from "../../lib/socket";
 import { useSession } from "../../lib/session";
 
-const MAX_CHARS = 15;
+const MAX_CHARS = 12;
 
 export default function ChatScreen() {
   const { number } = useLocalSearchParams<{ number: string }>();

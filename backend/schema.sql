@@ -17,6 +17,14 @@ CREATE TABLE IF NOT EXISTS friendships (
   PRIMARY KEY (user_id, friend_id)
 );
 
+-- 친구 요청 (보낸 사람 → 받는 사람). 수락하면 friendships에 양방향으로 저장된다
+CREATE TABLE IF NOT EXISTS friend_requests (
+  from_id    TEXT NOT NULL,
+  to_id      TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (from_id, to_id)
+);
+
 -- 메시지 (kind: text = 짧은 글, song = 곡 추천 / body는 {"title","artist"} JSON)
 CREATE TABLE IF NOT EXISTS messages (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,

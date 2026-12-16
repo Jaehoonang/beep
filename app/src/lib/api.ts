@@ -80,13 +80,26 @@ export const api = {
   me: (token: string) => request<{ user: User }>("/api/me", { token }),
   changeNumber: (token: string, number: string) =>
     request<{ user: User }>("/api/me/number", { method: "PUT", body: { number }, token }),
+  artists: (token: string) => request<{ artists: string[] }>("/api/me/artists", { token }),
   setArtists: (token: string, artists: string[]) =>
     request<{ artists: string[] }>("/api/me/artists", { method: "PUT", body: { artists }, token }),
   setPushToken: (token: string, pushToken: string) =>
     request<{ ok: true }>("/api/me/push-token", { method: "PUT", body: { token: pushToken }, token }),
   friends: (token: string) => request<{ friends: Friend[] }>("/api/friends", { token }),
+  friendRequests: (token: string) =>
+    request<{ requests: { number: string; name: string | null; created_at: string }[]; sent: { number: string; name: string | null; created_at: string }[] }>("/api/friend-requests", { token }),
+  cancelFriendRequest: (token: string, number: string) =>
+    request<{ ok: true }>("/api/friend-requests/cancel", { method: "POST", body: { number }, token }),
+  respondFriendRequest: (token: string, number: string, accept: boolean) =>
+    request<{ ok: true; accepted: boolean }>("/api/friend-requests/respond", { method: "POST", body: { number, accept }, token }),
   addFriend: (token: string, number: string) =>
-    request<{ friend: Friend }>("/api/friends", { method: "POST", body: { number }, token }),
+    request<{ status: "friends" | "requested"; friend: Friend }>("/api/friends", { method: "POST", body: { number }, token }),
+  forecast: (token: string) =>
+    request<{ friends: { number: string; name: string | null; count7: number; weather: string | null }[] }>("/api/friends/forecast", { token }),
+  friendWeek: (token: string, number: string) =>
+    request<{ number: string; days: { date: string; mood: string | null }[] }>(`/api/friends/week?with=${encodeURIComponent(number)}`, { token }),
+  friendsWeather: (token: string) =>
+    request<{ friends: { number: string; name: string | null; weather: string | null }[] }>("/api/friends/weather", { token }),
   mood: (token: string) => request<{ mood: string | null }>("/api/me/mood", { token }),
   setMood: (token: string, mood: string) =>
     request<{ mood: string }>("/api/me/mood", { method: "PUT", body: { mood }, token }),

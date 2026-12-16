@@ -6,6 +6,9 @@ export const FONT = {
   medium: "Pretendard-Medium",
   semibold: "Pretendard-SemiBold",
   bold: "Pretendard-Bold",
+  // 픽셀 도트 글꼴 (Galmuri11, SIL OFL). LCD 화면 전용. 11px 격자라 11의 배수 크기로 쓴다
+  pixel: "Galmuri11",
+  pixelBold: "Galmuri11-Bold",
 } as const;
 
 // useFonts()에 넘기는 파일 목록
@@ -15,4 +18,6 @@ export const FONT_ASSETS = {
   [FONT.medium]: require("../../assets/fonts/Pretendard-Medium.otf"),
   [FONT.semibold]: require("../../assets/fonts/Pretendard-SemiBold.otf"),
   [FONT.bold]: require("../../assets/fonts/Pretendard-Bold.otf"),
+  [FONT.pixel]: require("../../assets/fonts/Galmuri11.ttf"),
+  [FONT.pixelBold]: require("../../assets/fonts/Galmuri11-Bold.ttf"),
 };

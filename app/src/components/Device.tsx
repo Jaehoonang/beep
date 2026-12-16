@@ -2,16 +2,17 @@ import { FONT } from "../lib/fonts";
 import { Ionicons } from "@expo/vector-icons";
 import { useEffect, useState, type ComponentProps } from "react";
 import * as Haptics from "expo-haptics";
-import { Animated, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { Animated, Easing, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import type { Skin } from "../lib/theme";
 
-export type DeviceTab = "friends" | "song" | "settings";
+export type DeviceTab = "friends" | "weather" | "song" | "settings";
 type IconName = ComponentProps<typeof Ionicons>["name"];
 
-// 모든 스킨 공통: 친구(하트), 오늘(음표), 설정(톱니)
+// 모든 스킨 공통: 연락(하트), 날씨(구름 해), 음악(음표), 설정(톱니)
 const BUTTONS: { key: DeviceTab; label: string; icon: IconName }[] = [
-  { key: "friends", label: "친구", icon: "heart" },
-  { key: "song", label: "오늘", icon: "musical-notes" },
+  { key: "friends", label: "연락", icon: "heart" },
+  { key: "weather", label: "날씨", icon: "partly-sunny" },
+  { key: "song", label: "음악", icon: "musical-notes" },
   { key: "settings", label: "설정", icon: "settings" },
 ];
 
@@ -21,6 +22,7 @@ export function Device({
   number,
   line,
   middle,
+  onMiddlePress,
   tab,
   onTab,
 }: {
@@ -28,6 +30,7 @@ export function Device({
   number: string;
   line: string;
   middle?: { label: string; main: string };
+  onMiddlePress?: () => void;
   tab: DeviceTab;
   onTab: (t: DeviceTab) => void;
 }) {
@@ -47,10 +50,10 @@ export function Device({
 
       {isTama ? (
         <View style={[styles.tamaBezel, { backgroundColor: skin.bezel }]}>
-          <Display skin={skin} number={number} line={line} middle={middle} radius={16} />
+          <Display skin={skin} number={number} line={line} middle={middle} onMiddlePress={onMiddlePress} radius={16} />
         </View>
       ) : (
-        <Display skin={skin} number={number} line={line} middle={middle} radius={8} />
+        <Display skin={skin} number={number} line={line} middle={middle} onMiddlePress={onMiddlePress} radius={8} />
       )}
 
       <View style={isTama ? styles.tamaControls : styles.pagerControls}>
@@ -117,7 +120,7 @@ function TabButton({
             <View
               style={[
                 styles.pagerButton,
-                { backgroundColor: skin.button, borderBottomColor: skin.bodyBorder, height: 50 * scale, maxWidth: 96 * scale },
+                { backgroundColor: skin.button, borderBottomColor: skin.bodyBorder, height: 50 * scale, maxWidth: 64 * scale },
                 pressed && styles.pagerPressed,
               ]}
             >
@@ -151,28 +154,71 @@ function TabButton({
 }
 
 // 숫자 화면. 위: "내 번호 · 실제 번호"(작은 글씨). 가운데: 라벨+본문. 아래 오른쪽: 친구 수·접속 중 친구 수·오늘의 곡을 깜빡이며 넘기는 한 줄.
-function Display({ skin, number, line, middle, radius }: { skin: Skin; number: string; line: string; middle?: { label: string; main: string }; radius: number }) {
+function Display({ skin, number, line, middle, onMiddlePress, radius }: { skin: Skin; number: string; line: string; middle?: { label: string; main: string }; onMiddlePress?: () => void; radius: number }) {
   return (
     <View style={[styles.display, { backgroundColor: skin.lcd, borderRadius: radius }]}>
       <View style={styles.topRow}>
-        <Text style={[styles.label, { color: skin.lcdText }]}>내 번호</Text>
-        <Text style={[styles.label, { color: skin.lcdText }]} numberOfLines={1}>
+        <Text style={[styles.label, styles.lcdFont, { color: skin.lcdText }]}>내 번호</Text>
+        <Text style={[styles.label, styles.lcdFont, { color: skin.lcdText }]} numberOfLines={1}>
           {number}
         </Text>
       </View>
-      <View style={styles.middle}>
-        <BlinkLine text={middle?.label ?? ""} color={skin.lcdText} />
-        <BlinkLine text={middle?.main ?? ""} color={skin.lcdText} big />
-      </View>
+      <Pressable style={styles.middle} onPress={onMiddlePress} disabled={!onMiddlePress} accessibilityRole={onMiddlePress ? "button" : undefined} accessibilityLabel={onMiddlePress ? "날씨 고르러 가기" : undefined}>
+        <BlinkLine text={middle?.label ?? ""} color={skin.lcdText} lcd />
+        <BlinkLine text={middle?.main ?? ""} color={skin.lcdText} big lcd />
+      </Pressable>
       <View style={styles.rightBottom}>
-        <BlinkLine text={line} color={skin.lcdText} />
+        <BlinkLine text={line} color={skin.lcdText} lcd />
       </View>
     </View>
   );
 }
 
 // 아래 한 줄. 내용이 바뀔 때 한 번 깜빡(사라졌다가 나타남)한 뒤 새 내용을 보여 준다
-function BlinkLine({ text, color, big }: { text: string; color: string; big?: boolean }) {
+// 픽셀 글자 폭 추정 (Galmuri11: 반각 6px, 전각 11px, 큰 글자는 2배). 칸보다 길면 흘러가는 계산에 쓴다
+function estimateLcdWidth(text: string, big?: boolean): number {
+  const scale = big ? 2 : 1;
+  let w = 0;
+  for (const ch of text) w += (ch.charCodeAt(0) < 128 ? 6 : 11) * scale;
+  return w;
+}
+
+// 픽셀 LCD 한 줄. 칸보다 길면 왼쪽으로 천천히 흘러가고, 끝나면 처음으로 돌아가 반복한다
+function LcdLine({ text, color, big }: { text: string; color: string; big?: boolean }) {
+  const [box, setBox] = useState(0);
+  const [scroll] = useState(() => new Animated.Value(0));
+  const textW = estimateLcdWidth(text, big);
+  const drawW = Math.ceil(textW * 1.15) + 8;
+  const over = Math.max(0, drawW - box);
+
+  useEffect(() => {
+    scroll.setValue(0);
+    if (over <= 0) return;
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.delay(1200),
+        Animated.timing(scroll, { toValue: -over, duration: over * 40, easing: Easing.linear, useNativeDriver: true }),
+        Animated.delay(800),
+        Animated.timing(scroll, { toValue: 0, duration: 0, useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => {
+      loop.stop();
+      scroll.setValue(0);
+    };
+  }, [over, scroll]);
+
+  return (
+    <View style={styles.lcdClip} onLayout={(e) => setBox(e.nativeEvent.layout.width)}>
+      <Animated.View style={{ width: drawW, transform: [{ translateX: scroll }] }}>
+        <Text style={[styles.line, big ? styles.lcdBig : styles.lcdFont, { color }]}>{text}</Text>
+      </Animated.View>
+    </View>
+  );
+}
+
+function BlinkLine({ text, color, big, lcd }: { text: string; color: string; big?: boolean; lcd?: boolean }) {
   const [shown, setShown] = useState(text);
   const [opacity] = useState(() => new Animated.Value(1));
 
@@ -187,9 +233,13 @@ function BlinkLine({ text, color, big }: { text: string; color: string; big?: bo
 
   return (
     <Animated.View style={[styles.lineWrap, { opacity }]}>
-      <Text style={[styles.line, big && styles.lineBig, { color }]} numberOfLines={1} ellipsizeMode="tail">
-        {shown}
-      </Text>
+      {lcd ? (
+        <LcdLine text={shown} color={color} big={big} />
+      ) : (
+        <Text style={[styles.line, big && styles.lineBig, { color }]} numberOfLines={1} ellipsizeMode="tail">
+          {shown}
+        </Text>
+      )}
     </Animated.View>
   );
 }
@@ -211,7 +261,7 @@ const styles = StyleSheet.create({
   },
   pagerTop: { flexDirection: "row", justifyContent: "flex-end", paddingHorizontal: 4 },
   led: { width: 10, height: 10, borderRadius: 5, backgroundColor: "#4ADE80" },
-  pagerControls: { flexDirection: "row", justifyContent: "space-between", paddingHorizontal: 4 },
+  pagerControls: { flexDirection: "row", justifyContent: "space-between", gap: 4, paddingHorizontal: 0 },
   pagerButton: {
     width: "100%",
     maxWidth: 96,
@@ -262,6 +312,10 @@ const styles = StyleSheet.create({
   rightBottom: { alignItems: "flex-end" },
   middle: { flex: 1, minHeight: 88, justifyContent: "flex-start", gap: 8, marginTop: 14 },
   lineBig: { fontSize: 24, fontFamily: FONT.bold, opacity: 1 },
+  // 픽셀 도트 LCD 글자: Galmuri11 (11px 격자). 작은 글자 11px, 큰 글자 22px(2배 확대)로 격자에 맞춘다
+  lcdFont: { fontFamily: FONT.pixel, fontSize: 11, lineHeight: 16 },
+  lcdBig: { fontFamily: FONT.pixel, fontSize: 22, lineHeight: 30 },
+  lcdClip: { overflow: "hidden", width: "100%" },
   lineWrap: { minHeight: 22, justifyContent: "center" },
   line: { fontSize: 12, fontFamily: FONT.medium, opacity: 0.7 },
 
