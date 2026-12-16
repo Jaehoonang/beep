@@ -1,0 +1,27 @@
+name = "beep-backend"
+main = "src/index.ts"
+compatibility_date = "2025-09-01"
+
+# 매일 00:00 KST (= 전날 15:00 UTC) 에 하루 한 곡 추천 배치 실행
+[triggers]
+crons = ["0 15 * * *"]
+
+# 데이터베이스 (D1). `npx wrangler d1 create beep-db` 실행 후 나온 database_id를 아래에 붙여넣으세요.
+[[d1_databases]]
+binding = "DB"
+database_name = "beep-db"
+database_id = "f1dffa6a-1bc1-434b-9040-4fd5e02bf902"
+
+# 유저별 실시간 전달 객체 (Durable Object)
+[[durable_objects.bindings]]
+name = "INBOX"
+class_name = "InboxDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["InboxDO"]
+
+# 공개 설정값. 비밀값(SESSION_SECRET, LASTFM_API_KEY)은 wrangler secret put 으로 저장합니다.
+[vars]
+# 쉼표로 구분. 웹/Android/iOS용 Google OAuth 클라이언트 ID를 모두 넣습니다.
+GOOGLE_CLIENT_IDS = "REPLACE_WITH_GOOGLE_CLIENT_IDS"
